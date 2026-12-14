@@ -23,6 +23,7 @@ Per Keep a Changelog there are 6 main categories of changes:
 
 ## Unreleased
 
+- Added `Reader::level_index()` to expose mip level offsets and byte lengths (#33). @tarnishablec
 - Tag DFD for alpha channels of images with non-SRGB, non-linear EOTFs as linear
 - Fixed a panic when parsing a DFD with a texel block dimension byte of 255: it now returns `ParseError::InvalidTexelBlockDimension`.
 
