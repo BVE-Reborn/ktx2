@@ -116,8 +116,12 @@ impl<Data: AsRef<[u8]>> Reader<Data> {
             dfd_blocks: Vec::with_capacity(1),
         };
         result.parse_dfd()?;
-        // Creating the iterator validates the integrity of the level index.
-        let index = result.level_index()?;
+
+        // A truncated index yields fewer complete entries than the header declares.
+        let index = result.level_index();
+        if index.len() != header.level_count.max(1) as usize {
+            return Err(ParseError::UnexpectedEnd);
+        }
 
         // Check level data bounds
         for level in index {
@@ -153,29 +157,6 @@ impl<Data: AsRef<[u8]>> Reader<Data> {
         }
 
         Ok(())
-    }
-
-    /// Parses the level index table that immediately follows the 80-byte header.
-    /// Each entry is 24 bytes. Used internally; prefer [`levels`](Self::levels) for data access.
-    fn level_index(&self) -> ParseResult<impl ExactSizeIterator<Item = LevelIndex> + '_> {
-        let level_count = self.header().level_count.max(1) as usize;
-
-        let level_index_end_byte = Header::LENGTH
-            .checked_add(
-                level_count
-                    .checked_mul(LevelIndex::LENGTH)
-                    .ok_or(ParseError::UnexpectedEnd)?,
-            )
-            .ok_or(ParseError::UnexpectedEnd)?;
-        let level_index_bytes = self
-            .input
-            .as_ref()
-            .get(Header::LENGTH..level_index_end_byte)
-            .ok_or(ParseError::UnexpectedEnd)?;
-        Ok(level_index_bytes.chunks_exact(LevelIndex::LENGTH).map(|data| {
-            let level_data = data.try_into().unwrap();
-            LevelIndex::from_bytes(&level_data)
-        }))
     }
 
     /// The raw KTX2 file bytes backing this reader.
@@ -237,11 +218,24 @@ impl<Data: AsRef<[u8]>> Reader<Data> {
             .and_then(|(_, value)| core::str::from_utf8(value).ok())
     }
 
+    /// Returns the level index in mip order, starting with the base level.
+    ///
+    /// Each [`LevelIndex`] gives the byte offset from the start of the file, the
+    /// stored byte length and the uncompressed byte length of a complete level.
+    /// When [`Header::level_count`] is zero, the index still contains the base level.
+    /// Use [`Self::levels`] to access the corresponding data slices.
+    pub fn level_index(&self) -> impl ExactSizeIterator<Item = LevelIndex> + '_ {
+        self.data()[Header::LENGTH..]
+            .chunks_exact(LevelIndex::LENGTH)
+            .take(self.header.level_count.max(1) as usize)
+            .map(|data| LevelIndex::from_bytes(data.try_into().expect("complete level index entry")))
+    }
+
     /// Iterator over the texture's mip levels, ordered largest to smallest
     /// (level 0 first, level *N-1* last). Each [`Level`] contains the raw
     /// (possibly supercompressed) bytes for that level.
     pub fn levels(&self) -> impl ExactSizeIterator<Item = Level<'_>> + '_ {
-        self.level_index().unwrap().map(move |level| Level {
+        self.level_index().map(move |level| Level {
             // Bounds-checking previously performed in `new`
             data: &self.input.as_ref()[level.byte_offset as usize..(level.byte_offset + level.byte_length) as usize],
             uncompressed_byte_length: level.uncompressed_byte_length,
